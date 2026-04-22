@@ -1,32 +1,29 @@
+import { fixAbsoluteImport } from "@embedding-atlas/utils/vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import icons from "unplugin-icons/vite";
 import { defineConfig } from "vite";
 import dts from "vite-plugin-dts";
 import wasm from "vite-plugin-wasm";
 
-function fixAbsoluteImport() {
-  // Fix a bug where vite outputs absolute paths for workers.
-  return {
-    name: "fix-absolute-import",
-    renderChunk(code) {
-      // new URL(/* @vite-ignore */ "/assets/worker_main-DWGFbKCZ.js"
-      // ->
-      // new URL("./assets/worker_main-DWGFbKCZ.js"
-      return code.replace(/new URL\((\/\*.*?\*\/ *)?"\//g, `new URL("./`);
-    },
-  };
-}
+import { tsJsonSchemaPlugin } from "./scripts/vite-plugin-ts-json-schema.js";
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [svelte(), wasm(), icons({ compiler: "svelte" }), dts({ rollupTypes: true }), fixAbsoluteImport()],
+  plugins: [
+    svelte(),
+    wasm(),
+    icons({ compiler: "svelte" }),
+    dts({ rollupTypes: true }),
+    tsJsonSchemaPlugin(),
+    fixAbsoluteImport(),
+  ],
   worker: {
     format: "es",
     plugins: () => [wasm()],
-    rollupOptions: {
+    rolldownOptions: {
       output: {
         entryFileNames: "[name].js",
-        inlineDynamicImports: true,
+        codeSplitting: false,
       },
     },
   },
@@ -35,13 +32,22 @@ export default defineConfig({
     target: "esnext",
     lib: {
       entry: {
-        index: "./src/lib/index.ts",
+        index: "./src/index.ts",
       },
       fileName: (_, entryName) => `${entryName}.js`,
       formats: ["es"],
     },
-    rollupOptions: {
-      external: ["@uwdata/mosaic-core", "@uwdata/mosaic-spec", "@uwdata/mosaic-sql", "@uwdata/vgplot"],
+    rolldownOptions: {
+      external: [
+        "@uwdata/mosaic-core",
+        "@uwdata/mosaic-spec",
+        "@uwdata/mosaic-sql",
+        "@uwdata/vgplot",
+        "@embedding-atlas/utils",
+      ],
+      output: {
+        chunkFileNames: "chunk-[hash].js",
+      },
     },
     copyPublicDir: false,
     chunkSizeWarningLimit: 4096,

@@ -1,6 +1,6 @@
-# Jupyter Widget
+# Python Notebook Widget
 
-The Python package also provides a Jupyter widget to use Embedding Atlas in your notebooks.
+The Python package also provides a Python notebook widget to use Embedding Atlas in your notebooks. The widget uses [AnyWidget](https://anywidget.dev) and supports Jupyter, Marimo, Colab, VSCode, and more.
 
 ## Installation
 
@@ -8,7 +8,7 @@ The Python package also provides a Jupyter widget to use Embedding Atlas in your
 pip install embedding-atlas
 ```
 
-## Usage
+## Example
 
 ```python
 from embedding_atlas.widget import EmbeddingAtlasWidget
@@ -18,11 +18,17 @@ from embedding_atlas.widget import EmbeddingAtlasWidget
 EmbeddingAtlasWidget(df)
 
 # Compute text embedding and projection of the embedding
-from embedding_atlas.projection import compute_text_projection
+from embedding_atlas.projection import compute_projection
 
-compute_text_projection(df, text="description",
+df = compute_projection(df, inputs="description", modality="text",
     x="projection_x", y="projection_y", neighbors="neighbors"
 )
+
+# In async environments (e.g. Jupyter notebooks), use async_compute_projection instead:
+# from embedding_atlas.projection import async_compute_projection
+# df = await async_compute_projection(df, inputs="description", modality="text",
+#     x="projection_x", y="projection_y", neighbors="neighbors"
+# )
 
 # Create an Embedding Atlas widget with the pre-computed projection
 widget = EmbeddingAtlasWidget(df, text="description",
@@ -40,3 +46,13 @@ df = widget.selection()
 ```
 
 to get the selection back as a data frame.
+
+## Reference
+
+```python
+from embedding_atlas.widget import EmbeddingAtlasWidget
+```
+
+Below are the constructor options of the widget:
+
+<!-- @doc(python-docstring): embedding_atlas.widget:EmbeddingAtlasWidget.__init__ -->

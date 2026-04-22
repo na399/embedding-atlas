@@ -1,13 +1,13 @@
 // Copyright (c) 2025 Apple Inc. Licensed under MIT License.
 
-import { EmbeddingAtlas, EmbeddingAtlasProps } from "@embedding-atlas/viewer";
+import { debounce } from "@embedding-atlas/utils";
+import { EmbeddingAtlas, type EmbeddingAtlasProps } from "@embedding-atlas/viewer";
 import { Coordinator, wasmConnector } from "@uwdata/mosaic-core";
-import { ArrowTable, RenderData, Streamlit } from "streamlit-component-lib";
-
-import { debounce } from "./utils.js";
+import { ArrowTable, type RenderData, Streamlit } from "streamlit-component-lib";
 
 const coordinator = new Coordinator();
-coordinator.databaseConnector(wasmConnector());
+const connector = wasmConnector();
+coordinator.databaseConnector(connector);
 
 // The root container element
 const container = document.createElement("div");
@@ -26,28 +26,37 @@ resizeObserver.observe(container);
 // The embedding atlas view instance
 let view: EmbeddingAtlas | null = null;
 
-let debouncedSetValue = debounce((value) => Streamlit.setComponentValue(value), 300);
+// The current component value, used to stop setting it if it hasn't changed.
+let currentComponentValue: any = null;
+
+let debouncedSetValue = debounce((value) => {
+  if (JSON.stringify(currentComponentValue) != JSON.stringify(value)) {
+    currentComponentValue = value;
+    Streamlit.setComponentValue(value);
+  }
+}, 300);
 
 async function createView(data_frame: ArrowTable, props: Partial<EmbeddingAtlasProps>) {
   if (view) {
     view.destroy();
     container.replaceChildren();
   }
-  let conn = await coordinator.databaseConnector().getConnection();
+  let conn = await connector.getConnection();
   const ipcBuffer = data_frame.serialize().data;
   await conn.insertArrowFromIPCStream(ipcBuffer, { name: "dataframe" });
-  const row_id_column = "__row_id__";
+  const row_id_column = "__row_index__";
   await coordinator.exec(`
-    ALTER TABLE dataframe ADD COLUMN ${row_id_column} INTEGER;
-    CREATE TEMPORARY SEQUENCE row_id_sequence;
-    UPDATE dataframe SET ${row_id_column} = nextval('row_id_sequence');
-    DROP SEQUENCE row_id_sequence;
+    CREATE SEQUENCE row_id_sequence MINVALUE 0 START 0;
+    ALTER TABLE dataframe ADD COLUMN IF NOT EXISTS ${row_id_column} INTEGER DEFAULT nextval('row_id_sequence');
   `);
   view = new EmbeddingAtlas(container, {
     ...props,
     coordinator: coordinator,
-    table: "dataframe",
-    idColumn: row_id_column,
+    data: {
+      ...props.data,
+      table: "dataframe",
+      id: row_id_column,
+    },
     onStateChange: (state) => {
       debouncedSetValue({
         predicate: state.predicate,

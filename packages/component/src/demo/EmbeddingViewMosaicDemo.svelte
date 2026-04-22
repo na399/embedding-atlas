@@ -26,11 +26,12 @@
   let initDatabase = (async () => {
     const wasm = await wasmConnector();
     coordinator().databaseConnector(wasm);
+    return await wasm.getDuckDB();
   })();
 
   async function initialize() {
     loadingStatus = "Loading DuckDB...";
-    await initDatabase;
+    let db = await initDatabase;
     ready = false;
 
     loadingStatus = "Loading Data (may take some time depending on network speed and data size)...";
@@ -42,7 +43,6 @@
     await coordinator().exec(`DROP TABLE IF EXISTS data_table`);
 
     let dataset = generateSampleDataset({ numPoints: 500000, numCategories: 3, numSubClusters: 32 });
-    let db = await coordinator().databaseConnector().getDuckDB();
     await db.registerFileText("rows.json", JSON.stringify(dataset));
     await (await db.connect()).insertJSONFromPath("rows.json", { name: "data_table" });
 
@@ -142,11 +142,9 @@
       {#if ready}
         <div style:border="1px solid black">
           <EmbeddingViewMosaic
-            mode={mode}
-            minimumDensity={minimumDensity}
+            config={{ mode: mode, minimumDensity: minimumDensity, colorScheme: colorScheme }}
             width={800}
             height={800}
-            colorScheme={colorScheme}
             table="data_table"
             x="x"
             y="y"
@@ -158,7 +156,6 @@
             onViewportState={(v) => (viewportState = v)}
             rangeSelection={brush}
             filter={brush}
-            automaticLabels={true}
           />
         </div>
       {/if}

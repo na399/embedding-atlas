@@ -1,18 +1,6 @@
+import { fixAbsoluteImport } from "@embedding-atlas/utils/vite";
 import { defineConfig } from "vite";
 import dts from "vite-plugin-dts";
-
-function fixAbsoluteImport() {
-  // Fix a bug where vite outputs absolute paths for workers.
-  return {
-    name: "fix-absolute-import",
-    renderChunk(code) {
-      // new URL(/* @vite-ignore */ "/assets/worker_main-DWGFbKCZ.js"
-      // ->
-      // new URL("./assets/worker_main-DWGFbKCZ.js"
-      return code.replace(/new URL\((\/\*.*?\*\/ *)?"\//g, `new URL("./`);
-    },
-  };
-}
 
 // https://vitejs.dev/config/
 export default defineConfig({
@@ -21,16 +9,16 @@ export default defineConfig({
       rollupTypes: true,
       bundledPackages: [
         "@embedding-atlas/component",
-        "@embedding-atlas/table",
         "@embedding-atlas/viewer",
         "@embedding-atlas/umap-wasm",
+        "@embedding-atlas/density-clustering",
       ],
     }),
     fixAbsoluteImport(),
   ],
   worker: {
     format: "es",
-    rollupOptions: {
+    rolldownOptions: {
       output: {
         entryFileNames: "[name].js",
       },
@@ -50,8 +38,11 @@ export default defineConfig({
       fileName: (_, entryName) => `${entryName}.js`,
       formats: ["es"],
     },
-    rollupOptions: {
+    rolldownOptions: {
       external: ["react", "@uwdata/mosaic-core", "@uwdata/mosaic-spec", "@uwdata/mosaic-sql", "@uwdata/vgplot"],
+      output: {
+        chunkFileNames: "chunk-[hash].js",
+      },
     },
     copyPublicDir: false,
     chunkSizeWarningLimit: 4096,

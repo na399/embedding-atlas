@@ -8,14 +8,15 @@ The Python package also provides a Streamlit component to use Embedding Atlas in
 pip install embedding-atlas
 ```
 
-## Usage
+## Example
 
 ```python
 from embedding_atlas.streamlit import embedding_atlas
-from embedding_atlas.projection import compute_text_projection
+from embedding_atlas.projection import compute_projection
 
 # Compute text embedding and projection of the embedding
-compute_text_projection(df, text="description",
+# Note: In async environments (e.g. Jupyter notebooks), use async_compute_projection instead.
+df = compute_projection(df, inputs="description", modality="text",
     x="projection_x", y="projection_y", neighbors="neighbors"
 )
 
@@ -51,3 +52,13 @@ value = embedding_atlas(df)
 ```
 
 Without `x` and `y` the widget will fall back to a table and charts only mode.
+
+## Reference
+
+```python
+from embedding_atlas.streamlit import embedding_atlas
+```
+
+Below are the options and return value of the `embedding_atlas` function:
+
+<!-- @doc(python-docstring): embedding_atlas.streamlit:embedding_atlas -->

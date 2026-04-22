@@ -13,12 +13,26 @@ export interface DataPoint {
 
 export type DataField = string | { sql: string };
 
-export type AutomaticLabelsConfig = {
-  cache?: {
-    get: (key: string) => Promise<any | null>;
-    set: (key: string, value: any) => Promise<void>;
-  };
-};
+export interface Cache {
+  get: (key: string) => Promise<any | null>;
+  set: (key: string, value: any) => Promise<void>;
+}
+
+/** The content of a label: either a text string or an image with display dimensions (and optionally x, y coordinates). */
+export type LabelContent = string | { x?: number; y?: number; image: string; width: number; height: number };
+
+export interface Label {
+  /** X coordinate. */
+  x: number;
+  /** Y coordinate. */
+  y: number;
+  /** Label content: a text string or an image reference. */
+  content: LabelContent;
+  /** Label level. The label will be shown around 2^level zoom factor. */
+  level?: number | null;
+  /** Placement priority. */
+  priority?: number | null;
+}
 
 export interface OverlayProxy {
   location: (x: number, y: number) => { x: number; y: number };

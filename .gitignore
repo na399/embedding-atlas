@@ -2,11 +2,16 @@
 __pycache__/
 node_modules/
 .ipynb_checkpoints/
+.pytest_cache/
+.ruff_cache/
+.claude/
+
 build/
 dist/
 distlib/
 target/
-pkg/
+
+*.tsbuildinfo
 .svelte-kit/
 .env
 .env.*

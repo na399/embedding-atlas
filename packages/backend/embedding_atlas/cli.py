@@ -2,7 +2,8 @@
 
 """Command line interface."""
 
-import asyncio
+import importlib
+import json
 import logging
 import pathlib
 import socket
@@ -14,10 +15,36 @@ import numpy as np
 import pandas as pd
 import uvicorn
 
+from .cache import sha256_hexdigest
 from .data_source import DataSource
+from .options import make_embedding_atlas_props
 from .server import make_server
-from .utils import Hasher, load_huggingface_data, load_pandas_data
+from .utils import (
+    apply_logging_config,
+    load_huggingface_data,
+    load_pandas_data,
+    logger,
+)
 from .version import __version__
+
+
+class JSONParamType(click.ParamType):
+    """Accepts a JSON string or a path to a JSON file."""
+
+    name = "JSON"
+
+    def convert(self, value, param, ctx):
+        if value is None:
+            return None
+        try:
+            if value.strip().startswith("{"):
+                return json.loads(value)
+            with open(value) as f:
+                return json.load(f)
+        except json.JSONDecodeError as e:
+            self.fail(f"Invalid JSON: {e}", param, ctx)
+        except (FileNotFoundError, OSError) as e:
+            self.fail(f"Could not read file: {e}", param, ctx)
 
 
 def find_column_name(existing_names, candidate):
@@ -49,8 +76,18 @@ def determine_and_load_data(filename: str, splits: list[str] | None = None):
     return df
 
 
+def query_dataframe(query: str, data: pd.DataFrame) -> pd.DataFrame:
+    import duckdb
+
+    _ = data  # used in query
+    return duckdb.sql(query).df()
+
+
 def load_datasets(
-    inputs: list[str], splits: list[str] | None = None, sample: int | None = None
+    inputs: list[str],
+    splits: list[str] | None = None,
+    query: str | None = None,
+    sample: int | None = None,
 ) -> pd.DataFrame:
     existing_column_names = set()
     dataframes = []
@@ -66,6 +103,9 @@ def load_datasets(
         df[file_name_column] = fn
 
     df = pd.concat(dataframes)
+
+    if query is not None:
+        df = query_dataframe(query, df)
 
     if sample:
         df = df.sample(n=sample, axis=0, random_state=np.random.RandomState(42))
@@ -99,10 +139,17 @@ def find_available_port(start_port: int, max_attempts: int = 10, host="localhost
     raise RuntimeError("No available ports found in the given range")
 
 
+def import_modules(names: list[str]):
+    """Import the given list of modules."""
+    for name in names:
+        importlib.import_module(name)
+
+
 @click.command()
 @click.argument("inputs", nargs=-1, required=True)
 @click.option("--text", default=None, help="Column containing text data.")
 @click.option("--image", default=None, help="Column containing image data.")
+@click.option("--audio", default=None, help="Column containing audio data.")
 @click.option(
     "--vector", default=None, help="Column containing pre-computed vector embeddings."
 )
@@ -136,6 +183,36 @@ def find_available_port(start_port: int, max_attempts: int = 10, host="localhost
     help="Batch size for processing embeddings (default: 32 for text, 16 for images). Larger values use more memory but may be faster.",
 )
 @click.option(
+    "--embedder",
+    type=str,
+    default=None,
+    help="Embedding backend: 'sentence-transformers' (default for text), 'transformers' (default for image/audio), or 'litellm' (API-based).",
+)
+@click.option(
+    "--api-key",
+    type=str,
+    default=None,
+    help="API key for litellm embedding provider.",
+)
+@click.option(
+    "--api-base",
+    type=str,
+    default=None,
+    help="API endpoint for litellm embedding provider.",
+)
+@click.option(
+    "--dimensions",
+    type=int,
+    default=None,
+    help="Number of dimensions for output embeddings (litellm only, supported by OpenAI text-embedding-3+).",
+)
+@click.option(
+    "--max-concurrency",
+    type=int,
+    default=None,
+    help="Maximum number of concurrent embedding batches. Use 1 for local servers like Ollama to avoid memory issues.",
+)
+@click.option(
     "--x",
     "x_column",
     help="Column containing pre-computed X coordinates for the embedding view.",
@@ -151,10 +228,24 @@ def find_available_port(start_port: int, max_attempts: int = 10, host="localhost
     help='Column containing pre-computed nearest neighbors in format: {"ids": [n1, n2, ...], "distances": [d1, d2, ...]}. IDs should be zero-based row indices.',
 )
 @click.option(
+    "--pagerank",
+    "pagerank_column",
+    default=None,
+    is_flag=False,
+    flag_value="__compute__",
+    help="Compute PageRank scores from the neighbor graph, or specify a column containing pre-computed scores. Automatically computed when --image is specified.",
+)
+@click.option(
+    "--query",
+    default=None,
+    type=str,
+    help="Use the result of the given SQL query as input data. In the query, you may refer to the original data as 'data'.",
+)
+@click.option(
     "--sample",
     default=None,
     type=int,
-    help="Number of random samples to draw from the dataset. Useful for large datasets.",
+    help="Number of random samples to draw from the dataset. Useful for large datasets. If query is specified, sampling applies after the query.",
 )
 @click.option(
     "--umap-n-neighbors",
@@ -177,7 +268,7 @@ def find_available_port(start_port: int, max_attempts: int = 10, host="localhost
 @click.option(
     "--duckdb",
     type=str,
-    default="wasm",
+    default="server",
     help="DuckDB connection mode: 'wasm' (run in browser), 'server' (run on this server), or URI (e.g., 'ws://localhost:3000').",
 )
 @click.option(
@@ -195,30 +286,85 @@ def find_available_port(start_port: int, max_attempts: int = 10, host="localhost
     help="Automatically find an available port if the specified port is in use.",
 )
 @click.option(
+    "--cors",
+    default=None,
+    is_flag=False,
+    flag_value="",
+    help="Allow cross-origin requests. Use --cors to allow all origins, or --cors http://example.com for a specific domain (or a comma-separated list of domains).",
+)
+@click.option(
     "--static", type=str, help="Custom path to frontend static files directory."
 )
 @click.option(
     "--export-application",
     type=str,
-    help="Export the visualization as a standalone web application to the specified ZIP file and exit.",
+    help="Export the visualization as a standalone web application to the specified path. "
+    "Use a .zip extension for a ZIP archive, or any other path to export to a folder.",
+)
+@click.option(
+    "--export-metadata",
+    type=JSONParamType(),
+    default=None,
+    help="Custom metadata to merge into the exported metadata.json. "
+    'Pass a JSON string (e.g., \'{"database": {"datasetUrl": "https://..."}}\') '
+    "or a path to a JSON file.",
+)
+@click.option(
+    "--with",
+    "with_modules",
+    default=[],
+    multiple=True,
+    help="Import the given Python module before loading data. For example, you can use this to import fsspec filesystems. Can be specified multiple times to import multiple modules.",
+)
+@click.option(
+    "--point-size",
+    type=float,
+    default=None,
+    help="Size of points in the embedding view (default: automatically calculated based on density).",
+)
+@click.option(
+    "--stop-words",
+    type=str,
+    default=None,
+    help="Path to a file containing stop words to exclude from the text embedding. The file should be a table with column 'word'",
+)
+@click.option(
+    "--labels",
+    type=str,
+    default=None,
+    help="Path to a file containing labels for the embedding view. The file should be a table with columns 'x', 'y', 'text', and optionally 'level' and 'priority'",
+)
+@click.option(
+    "--mcp/--no-mcp",
+    "enable_mcp",
+    default=False,
+    help="Enable MCP (Model Context Protocol) server endpoints for external tool integration.",
 )
 @click.version_option(version=__version__, package_name="embedding_atlas")
 def main(
     inputs,
     text: str | None,
     image: str | None,
+    audio: str | None,
     vector: str | None,
     split: list[str] | None,
     enable_projection: bool,
     model: str | None,
     trust_remote_code: bool,
     batch_size: int | None,
+    embedder: str | None,
+    api_key: str | None,
+    api_base: str | None,
+    dimensions: int | None,
+    max_concurrency: int | None,
     x_column: str | None,
     y_column: str | None,
     neighbors_column: str | None,
+    pagerank_column: str | None,
+    query: str | None,
     sample: int | None,
     umap_n_neighbors: int | None,
-    umap_min_dist: int | None,
+    umap_min_dist: float | None,
     umap_metric: str | None,
     umap_random_state: int | None,
     static: str | None,
@@ -226,23 +372,32 @@ def main(
     host: str,
     port: int,
     enable_auto_port: bool,
+    cors: str | None,
     export_application: str | None,
+    export_metadata: dict | None,
+    with_modules: list[str] | None,
+    point_size: float | None,
+    stop_words: str | None,
+    labels: str | None,
+    enable_mcp: bool,
 ):
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(levelname)s: (%(name)s) %(message)s",
-    )
+    apply_logging_config()
 
-    df = load_datasets(inputs, splits=split, sample=sample)
+    if with_modules is not None:
+        import_modules(with_modules)
+
+    df = load_datasets(inputs, splits=split, query=query, sample=sample)
 
     print(df)
 
     if enable_projection and (x_column is None or y_column is None):
         # No x, y column selected, first see if text/image/vectors column is specified, if not, ask for it
-        if text is None and image is None and vector is None:
-            text = prompt_for_column(
+        if text is None and image is None and audio is None and vector is None:
+            selected_column = prompt_for_column(
                 df, "Select a column you want to run the embedding on"
             )
+        else:
+            selected_column = None
         umap_args = {}
         if umap_min_dist is not None:
             umap_args["min_dist"] = umap_min_dist
@@ -253,12 +408,14 @@ def main(
         if umap_metric is not None:
             umap_args["metric"] = umap_metric
         # Run embedding and projection
-        if text is not None or image is not None or vector is not None:
-            from .projection import (
-                compute_image_projection,
-                compute_text_projection,
-                compute_vector_projection,
-            )
+        if (
+            text is not None
+            or image is not None
+            or audio is not None
+            or vector is not None
+            or selected_column is not None
+        ):
+            from .projection import compute_projection
 
             x_column = find_column_name(df.columns, "projection_x")
             y_column = find_column_name(df.columns, "projection_y")
@@ -268,84 +425,164 @@ def main(
             else:
                 # If neighbors_column is already specified, don't overwrite it.
                 new_neighbors_column = None
+
+            # Determine modality and input column
             if vector is not None:
-                compute_vector_projection(
-                    df,
-                    vector,
-                    x=x_column,
-                    y=y_column,
-                    neighbors=new_neighbors_column,
-                    umap_args=umap_args,
-                )
-            elif text is not None:
-                compute_text_projection(
-                    df,
-                    text,
-                    x=x_column,
-                    y=y_column,
-                    neighbors=new_neighbors_column,
-                    model=model,
-                    trust_remote_code=trust_remote_code,
-                    batch_size=batch_size,
-                    umap_args=umap_args,
-                )
+                modality = "vector"
+                input_column = vector
             elif image is not None:
-                compute_image_projection(
-                    df,
-                    image,
-                    x=x_column,
-                    y=y_column,
-                    neighbors=new_neighbors_column,
-                    model=model,
-                    trust_remote_code=trust_remote_code,
-                    batch_size=batch_size,
-                    umap_args=umap_args,
-                )
+                modality = "image"
+                input_column = image
+            elif audio is not None:
+                modality = "audio"
+                input_column = audio
+            elif text is not None:
+                modality = "text"
+                input_column = text
+            elif selected_column is not None:
+                modality = "auto"
+                input_column = selected_column
             else:
                 raise RuntimeError("unreachable")
 
-    id_column = find_column_name(df.columns, "_row_index")
+            # Build embedder_args from CLI options
+            embedder_args = {}
+            if trust_remote_code:
+                embedder_args["trust_remote_code"] = True
+            if api_key is not None:
+                embedder_args["api_key"] = api_key
+            if api_base is not None:
+                embedder_args["api_base"] = api_base
+            if dimensions is not None:
+                embedder_args["dimensions"] = dimensions
+            # Pass embedder directly; compute_projection handles defaults and validation
+            df = compute_projection(
+                df,
+                inputs=input_column,
+                modality=modality,
+                x=x_column,
+                y=y_column,
+                neighbors=new_neighbors_column,
+                embedder=embedder,
+                model=model,
+                batch_size=batch_size,
+                max_concurrency=max_concurrency,
+                embedder_args=embedder_args or None,
+                umap_args=umap_args or None,
+            )
+
+    id_column = find_column_name(df.columns, "__row_index__")
     df[id_column] = range(df.shape[0])
 
+    stop_words_resolved = None
+    if stop_words is not None:
+        stop_words_df = load_pandas_data(stop_words)
+        stop_words_resolved = stop_words_df["word"].to_list()
+
+    labels_resolved = None
+    if labels is not None:
+        labels_df = load_pandas_data(labels)
+        labels_resolved = labels_df.to_dict("records")
+
+    # Compute PageRank from neighbor graph when requested or when --image is specified
+    should_compute_pagerank = (pagerank_column == "__compute__") or (
+        image is not None and pagerank_column is None
+    )
+    if (
+        should_compute_pagerank
+        and neighbors_column is not None
+        and neighbors_column in df.columns
+    ):
+        from embedding_atlas.pagerank import compute_pagerank_column
+
+        logger.info("Computing PageRank scores from neighbor graph...")
+        pagerank_column = find_column_name(df.columns, "pagerank")
+        df[pagerank_column] = compute_pagerank_column(df, neighbors=neighbors_column)
+    elif pagerank_column == "__compute__":
+        logger.warning("Cannot compute PageRank: no neighbor data available.")
+        pagerank_column = None
+
+    props = make_embedding_atlas_props(
+        row_id=id_column,
+        x=x_column,
+        y=y_column,
+        neighbors=neighbors_column,
+        importance=pagerank_column,
+        text=text,
+        image=image,
+        point_size=point_size,
+        stop_words=stop_words_resolved,
+        labels=labels_resolved,
+    )
+
     metadata = {
-        "columns": {
-            "id": id_column,
-            "text": text,
-        },
+        "props": props,
     }
 
-    if x_column is not None and y_column is not None:
-        metadata["columns"]["embedding"] = {
-            "x": x_column,
-            "y": y_column,
-        }
-    if neighbors_column is not None:
-        metadata["columns"]["neighbors"] = neighbors_column
-
-    hasher = Hasher()
-    hasher.update(inputs)
-    hasher.update(metadata)
-    identifier = hasher.hexdigest()
-
+    identifier = sha256_hexdigest([__version__, inputs, metadata], scope="DataSource")
     dataset = DataSource(identifier, df, metadata)
 
     if static is None:
         static = str((pathlib.Path(__file__).parent / "static").resolve())
 
     if export_application is not None:
-        with open(export_application, "wb") as f:
-            f.write(dataset.make_archive(static))
+        if export_application.endswith(".zip"):
+            with open(export_application, "wb") as f:
+                f.write(dataset.make_archive(static, export_metadata))
+        else:
+            dataset.export_to_folder(static, export_application, export_metadata)
         exit(0)
 
-    app = make_server(dataset, static_path=static, duckdb_uri=duckdb)
+    # Parse CORS configuration
+    cors_config = False
+    if cors is not None:
+        if cors == "":
+            # --cors flag without value means allow all origins
+            cors_config = True
+        else:
+            # --cors=domain1.com,domain2.com means specific domains
+            cors_config = [
+                domain.strip() for domain in cors.split(",") if domain.strip()
+            ]
+
+    app = make_server(
+        dataset, static_path=static, duckdb_uri=duckdb, mcp=enable_mcp, cors=cors_config
+    )
 
     if enable_auto_port:
         new_port = find_available_port(port, max_attempts=10, host=host)
         if new_port != port:
-            logging.info(f"Port {port} is not available, using {new_port}")
+            logger.info(f"Port {port} is not available, using {new_port}")
     else:
         new_port = port
-    uvicorn.run(app, port=new_port, host=host, access_log=False)
+
+    print()
+    print(click.style("-" * 79, dim=True))
+    print()
+    print(
+        f"  {click.style('🚀 Embedding Atlas', fg='green', bold=True)}  {click.style('v' + __version__, fg='green')}"
+    )
+    print()
+    print(f"  ➜ URL: {click.style(f'http://{host}:{new_port}', fg='cyan', bold=True)}")
+    print(
+        click.style(
+            "  ➜ Network: use --host to expose, use --cors to enable cross-origin requests",
+            dim=True,
+        )
+    )
+    if enable_mcp:
+        print(
+            f"  ➜ MCP server: {click.style(f'http://{host}:{new_port}/mcp', fg='blue')}"
+        )
+    else:
+        print(click.style("  ➜ MCP server: use --mcp to enable", dim=True))
+    print(click.style("  ➜ Press CTRL+C to quit", dim=True))
+    print()
+    print(click.style("-" * 79, dim=True))
+
+    uvicorn.run(
+        app, port=new_port, host=host, access_log=False, log_level=logging.ERROR
+    )
 
 
 if __name__ == "__main__":

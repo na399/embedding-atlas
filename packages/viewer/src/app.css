@@ -2,9 +2,6 @@
 
 @import "tailwindcss";
 
-@import "prism-code-editor/layout.css";
-@import "prism-code-editor/scrollbar.css";
-
 @config "../tailwind.config.js";
 
 @plugin '@tailwindcss/forms' {
@@ -29,6 +26,8 @@
       Helvetica Neue,
       sans-serif;
     font-size: 13px;
+
+    overscroll-behavior: none;
   }
 
   /* Workaround a tailwind issue that variables are not exported to :host
@@ -108,12 +107,4 @@ mark {
   list-style: decimal;
   margin-left: 2em;
   margin-bottom: 0.5em;
-}
-
-.code-editor-light {
-  @import "prism-code-editor/themes/github-light.css";
-}
-
-.code-editor-dark {
-  @import "prism-code-editor/themes/github-dark.css";
 }

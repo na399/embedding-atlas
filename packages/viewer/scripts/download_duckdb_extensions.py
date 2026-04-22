@@ -1,11 +1,12 @@
+# Copyright (c) 2025 Apple Inc. Licensed under MIT License.
+
 import os
-import shutil
 import urllib.request
 from itertools import product
 
 remote_repo = "https://extensions.duckdb.org"
 
-versions = ["v1.1.1"]
+versions = ["v1.3.2"]
 variants = ["wasm_eh", "wasm_mvp"]
 extensions = ["json", "fts", "parquet"]
 

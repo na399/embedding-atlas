@@ -1,5 +1,11 @@
 # Embedding Atlas
 
+[![NPM Version](https://img.shields.io/npm/v/embedding-atlas)](https://www.npmjs.com/package/embedding-atlas)
+[![PyPI - Version](https://img.shields.io/pypi/v/embedding-atlas)](https://pypi.org/project/embedding-atlas/)
+[![Paper](https://img.shields.io/badge/paper-arXiv:2505.06386-b31b1b.svg)](https://arxiv.org/abs/2505.06386)
+![Build](https://github.com/apple/embedding-atlas/actions/workflows/ci.yml/badge.svg)
+[![GitHub License](https://img.shields.io/github/license/apple/embedding-atlas)](./LICENSE)
+
 Embedding Atlas is a tool that provides interactive visualizations for large embeddings. It allows you to visualize, cross-filter, and search embeddings and metadata.
 
 **Features**
@@ -25,8 +31,8 @@ Embedding Atlas is a tool that provides interactive visualizations for large emb
 Please visit <https://apple.github.io/embedding-atlas> for a demo and documentation.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./packages/docs/assets/embedding-atlas-dark.png">
-  <img alt="screenshot of Embedding Atlas" src="./packages/docs/assets/embedding-atlas-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./packages/docs/public/assets/embedding-atlas-dark.png">
+  <img alt="screenshot of Embedding Atlas" src="./packages/docs/public/assets/embedding-atlas-light.png">
 </picture>
 
 ## Get started
@@ -39,7 +45,7 @@ pip install embedding-atlas
 embedding-atlas <your-dataset.parquet>
 ```
 
-In addition to the command line tool, Embedding Atlas is also available as a Jupyter widget:
+In addition to the command line tool, Embedding Atlas is also available as a Python Notebook (e.g., Jupyter) widget:
 
 ```python
 from embedding_atlas.widget import EmbeddingAtlasWidget
@@ -55,13 +61,13 @@ npm install embedding-atlas
 ```
 
 ```js
-import { EmbeddingAtlas, EmbeddingView, Table } from "embedding-atlas";
+import { EmbeddingAtlas, EmbeddingView } from "embedding-atlas";
 
 // or with React:
-import { EmbeddingAtlas, EmbeddingView, Table } from "embedding-atlas/react";
+import { EmbeddingAtlas, EmbeddingView } from "embedding-atlas/react";
 
 // or Svelte:
-import { EmbeddingAtlas, EmbeddingView, Table } from "embedding-atlas/svelte";
+import { EmbeddingAtlas, EmbeddingView } from "embedding-atlas/svelte";
 ```
 
 For more information, please visit <https://apple.github.io/embedding-atlas/overview.html>.
@@ -98,31 +104,7 @@ For the algorithm that automatically produces clusters and labels in the embeddi
 
 ## Development
 
-This repo contains multiple sub-packages:
-
-Frontend:
-
-- `packages/component`: The `EmbeddingView` and `EmbeddingViewMosaic` components.
-
-- `packages/table`: The `Table` component.
-
-- `packages/viewer`: The frontend application for visualizing embedding and other columns. It also provides the `EmbeddingAtlas` component that can be embedded in other applications.
-
-- `packages/density-clustering`: The density clustering algorithm, written in Rust.
-
-- `packages/umap-wasm`: An implementation of UMAP algorithm in WebAssembly (with the [umappp](https://github.com/libscran/umappp) C++ library).
-
-- `packages/embedding-atlas`: The `embedding-atlas` package that get published. It imports all of the above and exposes their API in a single package.
-
-Python:
-
-- `packages/backend`: A Python package named `embedding-atlas` that provides the `embedding-atlas` command line tool.
-
-Documentation:
-
-- `packages/docs`: The documentation website.
-
-For more information, please visit <https://apple.github.io/embedding-atlas/develop.html>.
+For development instructions, please visit <https://apple.github.io/embedding-atlas/develop.html>, or checkout `packages/docs/develop.md`.
 
 ## License
 

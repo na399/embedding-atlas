@@ -8,7 +8,6 @@ import {
   type EmbeddingViewMosaicProps,
   type EmbeddingViewProps,
 } from "./component.js";
-import { Table as TableComponent, type TableProps } from "./table.js";
 import { EmbeddingAtlas as EmbeddingAtlasComponent, type EmbeddingAtlasProps } from "./viewer.js";
 
 function makeReactWrapper<Props>(
@@ -17,8 +16,8 @@ function makeReactWrapper<Props>(
   style: any = { display: "flex" },
 ): (props: Props) => any {
   return (props) => {
-    const container = useRef(null);
-    const component = useRef(null);
+    const container = useRef<any>(null);
+    const component = useRef<any>(null);
     useEffect(() => {
       let c = new ComponentClass(container.current!, props);
       component.current = c;
@@ -42,7 +41,6 @@ const EmbeddingAtlas = makeReactWrapper<EmbeddingAtlasProps>(EmbeddingAtlasCompo
 
 const EmbeddingView = makeReactWrapper<EmbeddingViewProps>(EmbeddingViewComponent);
 const EmbeddingViewMosaic = makeReactWrapper<EmbeddingViewMosaicProps>(EmbeddingViewMosaicComponent);
-const Table = makeReactWrapper<TableProps>(TableComponent);
 
 export * from "./index.js";
-export { EmbeddingAtlas, EmbeddingView, EmbeddingViewMosaic, Table };
+export { EmbeddingAtlas, EmbeddingView, EmbeddingViewMosaic };

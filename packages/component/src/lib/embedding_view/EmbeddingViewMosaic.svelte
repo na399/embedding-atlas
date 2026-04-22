@@ -1,22 +1,28 @@
 <!-- Copyright (c) 2025 Apple Inc. Licensed under MIT License. -->
 <script lang="ts">
-  import { coordinator as defaultCoordinator, isSelection, type MosaicClient } from "@uwdata/mosaic-core";
+  import { imageToDataUrl } from "@embedding-atlas/utils";
+  import { coordinator as defaultCoordinator, isSelection, makeClient, type MosaicClient } from "@uwdata/mosaic-core";
   import * as SQL from "@uwdata/mosaic-sql";
   import { untrack } from "svelte";
 
   import EmbeddingViewImpl from "./EmbeddingViewImpl.svelte";
 
-  import { TextSummarizer } from "../text_summarizer/text_summarizer.js";
   import { deepEquals, type Point, type Rectangle, type ViewportState } from "../utils.js";
   import type { EmbeddingViewMosaicProps } from "./embedding_view_mosaic_api.js";
+  import { IMAGE_LABEL_SIZE } from "./labels.js";
   import {
     DataPointQuery,
     predicateForDataPoints,
     predicateForRangeSelection,
     queryApproximateDensity,
   } from "./mosaic_client.js";
-  import { makeClient } from "./mosaic_helper.js";
-  import type { DataPoint, DataPointID } from "./types.js";
+  import type { DataPoint, DataPointID, LabelContent } from "./types.js";
+  import {
+    textSummarizerAdd,
+    textSummarizerCreate,
+    textSummarizerDestroy,
+    textSummarizerSummarize,
+  } from "./worker/index.js";
 
   let {
     coordinator = defaultCoordinator(),
@@ -25,6 +31,8 @@
     y,
     category = null,
     text = null,
+    image = null,
+    importance = null,
     identifier = null,
     filter = null,
     categoryColors = null,
@@ -36,23 +44,22 @@
     width = null,
     height = null,
     pixelRatio = null,
-    colorScheme = "light",
+    config = null,
     theme = null,
     viewportState = null,
-    automaticLabels = false,
-    mode = "density",
-    minimumDensity = 1 / 16,
+    labels = null,
     customTooltip = null,
     customOverlay = null,
     onViewportState = null,
     onTooltip = null,
     onSelection = null,
     onRangeSelection = null,
+    cache = null,
   }: EmbeddingViewMosaicProps = $props();
 
-  let xData: Float32Array = $state.raw(new Float32Array());
-  let yData: Float32Array = $state.raw(new Float32Array());
-  let categoryData: Uint8Array | null = $state.raw(null);
+  let xData: Float32Array<ArrayBuffer> = $state.raw(new Float32Array());
+  let yData: Float32Array<ArrayBuffer> = $state.raw(new Float32Array());
+  let categoryData: Uint8Array<ArrayBuffer> | null = $state.raw(null);
   let categoryCount: number = $state.raw(1);
   let totalCount: number = $state.raw(1);
   let maxDensity: number = $state.raw(1);
@@ -86,7 +93,7 @@
       // A client is a thing that queries data from a selection with user-defined query
       client = makeClient({
         coordinator: deps.coordinator,
-        selection: filter,
+        selection: filter ?? undefined,
         query: (predicate) => {
           return SQL.Query.from(source.table)
             .select({
@@ -96,7 +103,7 @@
             })
             .where(predicate);
         },
-        queryResult: (data) => {
+        queryResult: (data: any) => {
           let xArray = data.getChild("x").toArray();
           let yArray = data.getChild("y").toArray();
           let categoryArray = data.getChild("c")?.toArray() ?? null;
@@ -139,16 +146,16 @@
       if (client == null) {
         return;
       }
-      let captuerd = tooltip;
-      effectiveTooltip = captuerd.value;
+      let captured = tooltip;
+      effectiveTooltip = (captured.valueFor(client) ?? null) as any;
       let listener = () => {
-        effectiveTooltip = captuerd.value;
+        effectiveTooltip = (captured.valueFor(client) ?? null) as any;
       };
 
       $effect(() => {
         let value = effectiveTooltip;
         let source = { x, y, category, identifier };
-        captuerd.update({
+        captured.update({
           source: client,
           clients: new Set<MosaicClient>().add(client),
           predicate: value != null ? predicateForDataPoints(source, [value]) : null,
@@ -156,10 +163,10 @@
         });
       });
 
-      captuerd.addEventListener("value", listener);
+      captured.addEventListener("value", listener);
       return () => {
-        captuerd.removeEventListener("value", listener);
-        captuerd.update({
+        captured.removeEventListener("value", listener);
+        captured.update({
           source: client,
           clients: new Set<MosaicClient>().add(client),
           value: null,
@@ -204,16 +211,16 @@
       if (client == null) {
         return;
       }
-      let captuerd = selection;
-      effectiveSelection = captuerd.value;
+      let captured = selection;
+      effectiveSelection = (captured.valueFor(client) ?? null) as any;
       let listener = () => {
-        effectiveSelection = captuerd.value;
+        effectiveSelection = (captured.valueFor(client) ?? null) as any;
       };
 
       $effect(() => {
         let value = effectiveSelection;
         let source = { x, y, category, identifier };
-        captuerd.update({
+        captured.update({
           source: client,
           clients: new Set<MosaicClient>().add(client),
           predicate: value != null ? predicateForDataPoints(source, value) : null,
@@ -221,10 +228,10 @@
         });
       });
 
-      captuerd.addEventListener("value", listener);
+      captured.addEventListener("value", listener);
       return () => {
-        captuerd.removeEventListener("value", listener);
-        captuerd.update({
+        captured.removeEventListener("value", listener);
+        captured.update({
           source: client,
           clients: new Set<MosaicClient>().add(client),
           value: null,
@@ -328,30 +335,144 @@
   }
 
   // Cluster Labels
-  let textSummarizer = $derived(
-    text != null ? new TextSummarizer({ coordinator: coordinator, table: table, x: x, y: y, text: text }) : null,
-  );
+  async function queryClusterLabels(clusters: Rectangle[][]): Promise<(LabelContent | null)[]> {
+    // If we have image + importance columns, query for representative images
+    if (image != null && importance != null) {
+      return await queryClusterImageLabels(clusters);
+    }
+    // Otherwise fall back to text summarization
+    if (text == null) {
+      return clusters.map(() => null);
+    }
+    // Create text summarizer (in the worker)
+    let summarizer = await textSummarizerCreate({
+      regions: clusters,
+      stopWords: config?.autoLabelStopWords ?? null,
+    });
+    // Add text data to the summarizer
+    let start = 0;
+    let chunkSize = 10000;
+    let lastAdd: Promise<unknown> | null = null;
+    while (true) {
+      let r = await coordinator.query(
+        SQL.Query.from(table)
+          .select({ x: SQL.column(x), y: SQL.column(y), text: SQL.column(text) })
+          .offset(start)
+          .limit(chunkSize),
+      );
+      let data = {
+        x: r.getChild("x").toArray(),
+        y: r.getChild("y").toArray(),
+        text: r.getChild("text").toArray(),
+      };
+      if (lastAdd != null) {
+        await lastAdd;
+      }
+      lastAdd = textSummarizerAdd(summarizer, data);
+      if (r.getChild("text").length < chunkSize) {
+        break;
+      }
+      start += chunkSize;
+    }
+    if (lastAdd != null) {
+      await lastAdd;
+    }
+    let summarizeResult = await textSummarizerSummarize(summarizer);
+    await textSummarizerDestroy(summarizer);
 
-  async function queryClusterLabels(rects: Rectangle[]): Promise<string | null> {
-    if (textSummarizer == null) {
-      return null;
+    return summarizeResult.map((words) => {
+      if (words.length == 0) {
+        return null;
+      } else if (words.length > 2) {
+        return words.slice(0, 2).join("-") + "-\n" + words.slice(2).join("-");
+      } else {
+        return words.join("-");
+      }
+    });
+  }
+
+  async function queryClusterImageLabels(clusters: Rectangle[][]): Promise<(LabelContent | null)[]> {
+    if (image == null || importance == null) {
+      return [];
     }
-    let list = await textSummarizer.summarize(rects, 4);
-    if (list.length > 0) {
-      return list.slice(0, 2).join("-") + "-\n" + list.slice(2).join("-");
-    } else {
-      return null;
+    // Build a VALUES table of all rectangles with their region index
+    let values = clusters
+      .flatMap((rects, regionId) =>
+        rects.map(
+          (r) => SQL.sql`(
+            ${SQL.literal(regionId)},
+            ${SQL.literal(r.xMin)}, ${SQL.literal(r.xMax)},
+            ${SQL.literal(r.yMin)}, ${SQL.literal(r.yMax)}
+          )`,
+        ),
+      )
+      .join(", ");
+    let sql = `
+      WITH rectangles(regionId, xMin, xMax, yMin, yMax) AS (VALUES ${values})
+      SELECT
+        r.regionId AS regionId,
+        arg_max(${SQL.column(image, "t")}, ${SQL.column(importance, "t")}) AS bestImage,
+        arg_max(${SQL.column(x, "t")}, ${SQL.column(importance, "t")}) AS bestX,
+        arg_max(${SQL.column(y, "t")}, ${SQL.column(importance, "t")}) AS bestY
+      FROM rectangles r
+      JOIN "${table}" AS t ON
+        ${SQL.column(x, "t")} BETWEEN r.xMin AND r.xMax AND
+        ${SQL.column(y, "t")} BETWEEN r.yMin AND r.yMax
+      GROUP BY r.regionId
+      ORDER BY r.regionId
+    `;
+    let result = await coordinator.query(sql);
+    let rows = result.toArray();
+
+    // Map results back by region_id, measuring image dimensions for aspect ratio
+    let output: ({
+      image: string;
+      width: number;
+      height: number;
+      x: number;
+      y: number;
+    } | null)[] = clusters.map(() => null);
+
+    for (let i = 0; i < rows.length; i++) {
+      let { bestImage, bestX, bestY, regionId } = rows[i];
+      if (bestImage == null) continue;
+      let dataUrl = imageToDataUrl(bestImage);
+      if (dataUrl == null) continue;
+      output[regionId] = { image: dataUrl, width: 0, height: 0, x: bestX, y: bestY };
     }
+
+    await Promise.all(
+      output.map(async (item) => {
+        if (item == null) {
+          return;
+        }
+        let { width, height } = await measureImageSize(item.image);
+        // Fit to IMAGE_LABEL_SIZE while maintaining aspect ratio
+        let scale = Math.min(IMAGE_LABEL_SIZE / width, IMAGE_LABEL_SIZE / height);
+        item.width = width * scale;
+        item.height = height * scale;
+      }),
+    );
+
+    return output;
+  }
+
+  function measureImageSize(src: string): Promise<{ width: number; height: number }> {
+    return new Promise((resolve) => {
+      let img = new Image();
+      img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
+      img.onerror = () => resolve({ width: IMAGE_LABEL_SIZE, height: IMAGE_LABEL_SIZE });
+      img.src = src;
+    });
   }
 </script>
 
 <EmbeddingViewImpl
-  mode={mode ?? "points"}
   width={width ?? 800}
   height={height ?? 800}
   pixelRatio={pixelRatio ?? 2}
-  colorScheme={colorScheme ?? "light"}
   theme={theme}
+  config={config}
   data={{ x: xData, y: yData, category: categoryData }}
   totalCount={totalCount}
   maxDensity={maxDensity}
@@ -360,8 +481,7 @@
   defaultViewportState={defaultViewportState}
   querySelection={querySelection}
   queryClusterLabels={queryClusterLabels}
-  automaticLabels={text != null ? (automaticLabels ?? false) : false}
-  minimumDensity={minimumDensity ?? 1 / 16}
+  labels={labels}
   customTooltip={customTooltip}
   customOverlay={customOverlay}
   tooltip={effectiveTooltip}
@@ -375,4 +495,5 @@
     effectiveRangeSelection = v;
     onRangeSelection?.(v);
   }}
+  cache={cache}
 />

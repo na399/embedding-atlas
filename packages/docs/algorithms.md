@@ -6,9 +6,7 @@ The `embedding-atlas` package contains some useful algorithms for computing embe
 
 This package provides a WebAssembly implementation of [UMAP (Uniform Manifold Approximation and Projection for Dimension Reduction)](https://umap-learn.readthedocs.io/en/latest/) and approximate nearest neighbor search.
 
-The UMAP implementation is [umappp](https://github.com/libscran/umappp/) by Aaron Lun.
-
-The approximate nearest neighbor search is based on [knncolle](https://github.com/knncolle/knncolle), with two algorithms, including HNSW ([hnswlib](https://github.com/nmslib/hnswlib)) and [nndescent](https://github.com/brj0/nndescent) by Jon Brugger.
+The implementation is based on the original Python libraries [umap-learn](https://github.com/lmcinnes/umap) and [pynndescent](https://github.com/lmcinnes/pynndescent) by Leland McInnes, ported to Rust and compiled to WebAssembly.
 
 To initialize the UMAP algorithm, use `createUMAP`:
 
@@ -16,11 +14,11 @@ To initialize the UMAP algorithm, use `createUMAP`:
 import { createUMAP } from "embedding-atlas";
 
 let count = 2000;
-let input_dim = 100;
-let output_dim = 2;
+let inputDim = 100;
+let outputDim = 2;
 
-// The data must be a Float32Array with count * input_dim elements.
-let data = new Float32Array(count * input_dim);
+// The data must be a Float32Array with count * inputDim elements.
+let data = new Float32Array(count * inputDim);
 // ... fill in the data
 
 let options = {
@@ -28,7 +26,7 @@ let options = {
 };
 
 // Use `createUMAP` to initialize the algorithm.
-let umap = await createUMAP(count, input_dim, output_dim, data, options);
+let umap = await createUMAP(count, inputDim, outputDim, data, options);
 ```
 
 After initialization, use the `run` method to update the embedding coordinates:
@@ -36,19 +34,12 @@ After initialization, use the `run` method to update the embedding coordinates:
 ```js
 // Run the algorithm to completion.
 umap.run();
-
-// Alternatively, you can run up to a given number of epochs.
-// This can be useful for animation effects.
-for (let i = 0; i < 100; i++) {
-  // Run to the i-th epoch.
-  umap.run(i);
-}
 ```
 
 At any time, you can get the current embedding by calling the `embedding` method.
 
 ```js
-// The result is a Float32Array with count * output_dim elements.
+// The result is a Float32Array with count * outputDim elements.
 let embedding = umap.embedding();
 ```
 
@@ -58,33 +49,33 @@ After you are done with the instance, use the `destroy` method to release resour
 umap.destroy();
 ```
 
-## KNN
+## NNDescent
 
-In addition, you can also use the `createKNN` function to perform approximate nearest neighbor search (with hnswlib or nndescent):
+You can use the `createNNDescent` function to perform approximate nearest neighbor search:
 
 ```js
-import { createKNN } from "embedding-atlas";
+import { createNNDescent } from "embedding-atlas";
 
 let count = 2000;
-let input_dim = 100;
+let inputDim = 100;
 
-// The data must be a Float32Array with count * input_dim elements.
-let data = new Float32Array(count * input_dim);
+// The data must be a Float32Array with count * inputDim elements.
+let data = new Float32Array(count * inputDim);
 // ... fill in the data
 
 let options = {
   metric: "cosine",
 };
 
-// Create the KNN instance
-let knn = await createKNN(count, input_dim, data, options);
+// Create the NNDescent index
+let index = await createNNDescent(count, inputDim, data, options);
 
 // Perform queries
-let query = new Float32Array(input_dim);
-knn.query_by_vector(query, k);
+let query = new Float32Array(inputDim);
+index.queryByVector(query, k);
 
 // Destroy the instance
-knn.destroy();
+index.destroy();
 ```
 
 ## Density-based Clustering
@@ -96,7 +87,11 @@ To run the algorithm, use `findClusters`.
 import { findClusters } from "embedding-atlas";
 
 // A density map of width * height floating point numbers.
-let density_map: Float32Array;
+let densityMap: Float32Array;
 
-clusters = await findClusters(density_map, width, height);
+let clusters = await findClusters(densityMap, width, height);
 ```
+
+`findClusters` returns an array of clusters, as described below:
+
+<!-- @doc(ts,no-required): Cluster -->

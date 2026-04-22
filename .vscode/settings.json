@@ -1,6 +1,11 @@
 {
   "python.analysis.typeCheckingMode": "standard",
-  "python.defaultInterpreterPath": "packages/backend/.venv/bin/python",
+  "python-envs.pythonProjects": [
+    {
+      "path": "packages/backend",
+      "envManager": "ms-python.python:venv"
+    }
+  ],
   "files.trimTrailingWhitespace": true,
   "[python]": {
     "editor.defaultFormatter": "charliermarsh.ruff",
@@ -9,7 +14,7 @@
       "source.organizeImports": "explicit"
     }
   },
-  "[javascript][css][typescript][json][jsonc][yaml]": {
+  "[javascript][css][typescript][json][jsonc][yaml][typescriptreact]": {
     "editor.formatOnSave": true,
     "editor.defaultFormatter": "esbenp.prettier-vscode",
     "editor.codeActionsOnSave": {
@@ -22,5 +27,7 @@
     "editor.codeActionsOnSave": {
       "source.organizeImports": "explicit"
     }
-  }
+  },
+  "python.testing.pytestArgs": ["packages/backend"],
+  "python.testing.pytestEnabled": true
 }

@@ -7,23 +7,18 @@ export {
   type EmbeddingViewProps,
 } from "@embedding-atlas/component";
 
-export {
-  defaultCategoryColors,
-  findClusters,
-  maxDensityModeCategories,
-  type Cluster,
-  type FindClustersOptions,
-} from "@embedding-atlas/component";
+export { defaultCategoryColors, maxDensityModeCategories } from "@embedding-atlas/component";
 
 export type {
-  AutomaticLabelsConfig,
   CustomComponent,
   DataField,
   DataPoint,
   DataPointID,
+  EmbeddingViewConfig,
+  EmbeddingViewTheme,
+  Label,
   OverlayProxy,
   Point,
   Rectangle,
-  Theme,
   ViewportState,
 } from "@embedding-atlas/component";

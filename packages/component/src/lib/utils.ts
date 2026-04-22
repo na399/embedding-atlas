@@ -82,141 +82,6 @@ export function throttleTooltip<T, U>(func: (input: T) => Promise<U>, isVisible:
   return perform;
 }
 
-/** Debounce the given function. */
-export function debounce(func: () => void, time: number = 1000): () => void {
-  let timeout: any | undefined = undefined;
-  let perform = () => {
-    if (timeout) {
-      clearTimeout(timeout);
-    }
-    timeout = setTimeout(func, time);
-  };
-  return perform;
-}
-
-export interface DragHandlers {
-  move?: (position: Point) => void;
-  release?: () => void;
-}
-
-export interface MouseModifiers {
-  shift: boolean;
-  ctrl: boolean;
-  alt: boolean;
-  meta: boolean;
-}
-
-export interface MouseHandlers {
-  zoom?: (scaler: number, position: Point, modifiers: MouseModifiers) => void;
-  click?: (position: Point, modifiers: MouseModifiers) => void;
-  drag?: (position: Point, modifiers: MouseModifiers) => DragHandlers;
-  hover?: (position: Point | null) => void;
-}
-
-function modifiers(e: MouseEvent): MouseModifiers {
-  return { shift: e.shiftKey, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey };
-}
-
-export function mouseEventHandlers(
-  element: HTMLElement,
-  handlers: MouseHandlers,
-): {
-  wheel?: (e: WheelEvent) => void;
-  mousedown?: (e: MouseEvent) => void;
-  mousemove?: (e: MouseEvent) => void;
-  mouseenter?: (e: MouseEvent) => void;
-  mouseleave?: (e: MouseEvent) => void;
-  preventHover: (prevent: boolean) => void;
-} {
-  let { zoom, click, drag, hover } = handlers;
-  let isTrackingDrag = false;
-  let isPreventingHover = false;
-  let currentHover: Point | null = null;
-  let dragThreshold = click == null ? 0 : 5;
-
-  return {
-    wheel: (e: WheelEvent) => {
-      if (zoom == null) {
-        return;
-      }
-      e.preventDefault();
-      let rect = element.getBoundingClientRect();
-      let x = e.clientX - rect.left;
-      let y = e.clientY - rect.top;
-      let scaler = Math.exp(-e.deltaY / 200);
-      zoom(scaler, { x, y }, modifiers(e));
-    },
-    mousedown: (e1: MouseEvent) => {
-      e1.preventDefault();
-      let rect = element.getBoundingClientRect();
-      let x1 = e1.clientX - rect.left;
-      let y1 = e1.clientY - rect.top;
-      let isDrag = false;
-      let dragHandlers: DragHandlers | null = null;
-      isTrackingDrag = true;
-      let onMove = (e2: MouseEvent) => {
-        e2.preventDefault();
-        let rect = element.getBoundingClientRect();
-        let x2 = e2.clientX - rect.left;
-        let y2 = e2.clientY - rect.top;
-        if (
-          isDrag == false &&
-          drag != null &&
-          (x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1) > dragThreshold * dragThreshold
-        ) {
-          isDrag = true;
-          dragHandlers = drag({ x: x1, y: y1 }, modifiers(e1));
-        }
-        if (isDrag && dragHandlers?.move != null) {
-          dragHandlers.move({ x: x2, y: y2 });
-        }
-      };
-      let onUp = () => {
-        window.removeEventListener("mousemove", onMove);
-        window.removeEventListener("mouseup", onUp);
-        isTrackingDrag = false;
-        if (isDrag && dragHandlers?.release != null) {
-          dragHandlers.release();
-        }
-        if (!isDrag) {
-          if (click) {
-            click({ x: x1, y: y1 }, modifiers(e1));
-          }
-        }
-      };
-      window.addEventListener("mousemove", onMove);
-      window.addEventListener("mouseup", onUp);
-    },
-    mousemove: (e: MouseEvent) => {
-      if (hover == null || isTrackingDrag || isPreventingHover) {
-        return;
-      }
-      let rect = element.getBoundingClientRect();
-      let x = e.clientX - rect.left;
-      let y = e.clientY - rect.top;
-      currentHover = { x, y };
-      hover({ x, y });
-    },
-    mouseleave: () => {
-      if (currentHover != null && hover != null) {
-        currentHover = null;
-        hover(null);
-      }
-    },
-    preventHover: (prevent) => {
-      if (prevent != isPreventingHover) {
-        if (prevent) {
-          if (currentHover != null && hover != null) {
-            currentHover = null;
-            hover(null);
-          }
-        }
-        isPreventingHover = prevent;
-      }
-    },
-  };
-}
-
 /** Returns the value of a piecewise linear function defined by an array of [x, y] points.
  * The function is expected to be constant beyond the defined values.
  * For instance, if the points are [[0, 1], [2, 5], [3, -1]], then we will have
@@ -278,11 +143,7 @@ export function downloadBuffer(arrayBuffer: ArrayBuffer, fileName: string = "arr
 
 export async function cacheKeyForObject(object: any): Promise<string> {
   let json = JSON.stringify(object);
-  let data = new TextEncoder().encode(json);
-  let hash = await crypto.subtle.digest("SHA-1", data);
-  const hashArray = Array.from(new Uint8Array(hash));
-  const hashHex = hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
-  return hashHex;
+  return simpleStringHash(json);
 }
 
 export function deepEquals(a: any, b: any): boolean {
@@ -307,4 +168,37 @@ export function deepEquals(a: any, b: any): boolean {
     }
   }
   return true;
+}
+
+/** cyrb53 (c) 2018 bryc (github.com/bryc)
+ * License: Public domain (or MIT if needed). Attribution appreciated.
+ *
+ * A fast and simple 53-bit string hash function with decent collision resistance.
+ * Largely inspired by MurmurHash2/3, but with a focus on speed/simplicity.
+ *
+ * @param data The input data as a Uint8Array.
+ * @param seed An optional seed value.
+ * @returns A 64-bit hash value as two 32-bit numbers.
+ */
+function cyrb64(data: Uint8Array, seed: number = 0): [number, number] {
+  let h1 = 0xdeadbeef ^ seed;
+  let h2 = 0x41c6ce57 ^ seed;
+  for (let i = 0; i < data.length; i++) {
+    let ch = data[i];
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
+  h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
+  h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return [h2 >>> 0, h1 >>> 0];
+}
+
+/** Returns a short non-secure hash for a string */
+function simpleStringHash(str: string): string {
+  let encoder = new TextEncoder();
+  let data = encoder.encode(str);
+  let hash = cyrb64(data);
+  return hash[0].toString(16).padStart(8, "0") + hash[1].toString(16).padStart(8, "0");
 }

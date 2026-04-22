@@ -37,8 +37,8 @@
     return { x: data.x[minIndex], y: data.y[minIndex], text: dataset[minIndex].text, fields: {} };
   }
 
-  async function queryClusterLabels(rects: Rectangle[]): Promise<string | null> {
-    return "label";
+  async function queryClusterLabels(clusters: Rectangle[][]): Promise<(string | null)[]> {
+    return clusters.map(() => "label");
   }
 </script>
 
@@ -67,9 +67,11 @@
   <div style:border="1px solid black">
     <EmbeddingView
       data={data}
-      mode={mode}
-      colorScheme={colorScheme}
-      minimumDensity={minimumDensity}
+      config={{
+        mode: mode,
+        colorScheme: colorScheme,
+        minimumDensity: minimumDensity,
+      }}
       tooltip={tooltip}
       onTooltip={(v) => {
         tooltip = v;
@@ -86,7 +88,6 @@
       onViewportState={(v) => {
         viewportState = v;
       }}
-      automaticLabels={true}
       queryClusterLabels={queryClusterLabels}
       querySelection={querySelection}
     />

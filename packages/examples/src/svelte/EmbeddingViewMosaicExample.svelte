@@ -1,6 +1,6 @@
 <!-- Copyright (c) 2025 Apple Inc. Licensed under MIT License. -->
 <script lang="ts">
-  import { Coordinator, wasmConnector } from "@uwdata/mosaic-core";
+  import { Coordinator, wasmConnector, type DuckDBWASMConnector } from "@uwdata/mosaic-core";
   import * as vg from "@uwdata/vgplot";
 
   import { EmbeddingViewMosaic } from "embedding-atlas/svelte";
@@ -43,7 +43,7 @@
     await coordinator.exec(`DROP TABLE IF EXISTS data_table`);
 
     let dataset = generateSampleDataset({ numPoints: 500000, numCategories: 3, numSubClusters: 32 });
-    let db = await coordinator.databaseConnector().getDuckDB();
+    let db = await (coordinator.databaseConnector()! as DuckDBWASMConnector).getDuckDB();
     await db.registerFileText("rows.json", JSON.stringify(dataset));
     await (await db.connect()).insertJSONFromPath("rows.json", { name: "data_table" });
 
@@ -145,11 +145,13 @@
         <div style:border="1px solid black">
           <EmbeddingViewMosaic
             coordinator={coordinator}
-            mode={mode}
-            minimumDensity={minimumDensity}
+            config={{
+              mode: mode,
+              minimumDensity: minimumDensity,
+              colorScheme: colorScheme,
+            }}
             width={800}
             height={800}
-            colorScheme={colorScheme}
             table="data_table"
             x="x"
             y="y"
@@ -161,7 +163,6 @@
             onViewportState={(v) => (viewportState = v)}
             rangeSelection={brush}
             filter={brush}
-            automaticLabels={true}
           />
         </div>
       {/if}

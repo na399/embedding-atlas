@@ -2,23 +2,21 @@
 <script lang="ts" module>
   interface Props<Selection> {
     data: {
-      x: Float32Array;
-      y: Float32Array;
-      category: Uint8Array | null;
+      x: Float32Array<ArrayBuffer>;
+      y: Float32Array<ArrayBuffer>;
+      category: Uint8Array<ArrayBuffer> | null;
     };
     categoryCount: number;
     categoryColors: string[] | null;
     width: number;
     height: number;
     pixelRatio: number;
-    colorScheme: "light" | "dark";
-    theme: Theme | null;
-    mode: "points" | "density";
-    minimumDensity: number;
+    theme: ThemeConfig | null;
+    config: EmbeddingViewConfig | null;
     totalCount: number | null;
     maxDensity: number | null;
-    automaticLabels: AutomaticLabelsConfig | boolean;
-    queryClusterLabels: ((rects: Rectangle[]) => Promise<string | null>) | null;
+    labels?: Label[] | null;
+    queryClusterLabels: ((clusters: Rectangle[][]) => Promise<(LabelContent | null)[]>) | null;
     tooltip: Selection | null;
     selection: Selection[] | null;
     querySelection: ((x: number, y: number, unitDistance: number) => Promise<Selection | null>) | null;
@@ -31,32 +29,16 @@
     onTooltip: ((value: Selection | null) => void) | null;
     onSelection: ((value: Selection[] | null) => void) | null;
     onRangeSelection: ((value: Rectangle | Point[] | null) => void) | null;
+    cache: Cache | null;
   }
 
   interface Cluster {
     x: number;
     y: number;
-    sum_density: number;
+    sumDensity: number;
     rects: Rectangle[];
     bandwidth: number;
-    label?: string | null;
-  }
-
-  interface InitialLabel {
-    text: string;
-    x: number;
-    y: number;
-    priority: number;
-    level: number;
-  }
-
-  interface Label {
-    text: string;
-    fontSize: number;
-    bounds: Rectangle;
-    locationAtZero: Point;
-    coordinate: Point;
-    placement: { minScale: number; maxScale: number } | null;
+    content?: LabelContent | null;
   }
 
   function viewingParameters(
@@ -66,6 +48,7 @@
     pixelWidth: number,
     pixelHeight: number,
     pixelRatio: number,
+    userPointSize: number | null,
   ) {
     // Convert max density to per unit point (aka., CSS px unit).
     let viewDimension = Math.max(pixelWidth, pixelHeight) / pixelRatio;
@@ -81,8 +64,16 @@
 
     let factor = (Math.min(Math.max((scaleLevel - thresholdLevel) * 2, -1), 1) + 1) / 2;
 
-    let pointSizeAtThreshold = 0.25 / Math.sqrt(maxPointDensity);
-    let pointSize = Math.max(0.2, Math.min(5, pointSizeAtThreshold)) * pixelRatio;
+    let pointSize: number;
+    if (userPointSize != null) {
+      // Use user-provided point size, scaled by pixel ratio
+      pointSize = userPointSize * pixelRatio;
+    } else {
+      // Use automatic calculation based on density
+      let pointSizeAtThreshold = 0.25 / Math.sqrt(maxPointDensity);
+      pointSize = Math.max(0.2, Math.min(5, pointSizeAtThreshold)) * pixelRatio;
+    }
+
     let densityAlpha = 1 - factor;
     let pointsAlpha = 0.5 + factor * 0.5;
 
@@ -99,6 +90,7 @@
 </script>
 
 <script lang="ts">
+  import { interactionHandler, type CursorValue } from "@embedding-atlas/utils";
   import { onDestroy, onMount } from "svelte";
 
   import EditableRectangle from "./EditableRectangle.svelte";
@@ -107,15 +99,12 @@
   import TooltipContainer from "./TooltipContainer.svelte";
 
   import { defaultCategoryColors } from "../colors.js";
-  import { measureText } from "../measure_text.js";
   import type { EmbeddingRenderer } from "../renderer_interface.js";
   import {
     cacheKeyForObject,
     deepEquals,
-    mouseEventHandlers,
     pointDistance,
     throttleTooltip,
-    type MouseModifiers,
     type Point,
     type Rectangle,
     type ViewportState,
@@ -123,12 +112,14 @@
   import { Viewport } from "../viewport_utils.js";
   import { EmbeddingRendererWebGL2 } from "../webgl2_renderer/renderer.js";
   import { EmbeddingRendererWebGPU } from "../webgpu_renderer/renderer.js";
-  import { isWebGPUAvailable } from "../webgpu_renderer/utils.js";
+  import { requestWebGPUDevice } from "../webgpu_renderer/utils.js";
   import { customComponentAction, customComponentProps } from "./custom_component_helper.js";
+  import type { EmbeddingViewConfig } from "./embedding_view_config.js";
+  import { layoutLabels, type LabelWithPlacement } from "./labels.js";
   import { simplifyPolygon } from "./simplify_polygon.js";
-  import { resolveTheme, type Theme } from "./theme.js";
-  import type { AutomaticLabelsConfig, CustomComponent, OverlayProxy } from "./types.js";
-  import { dynamicLabelPlacement, findClusters } from "./worker/index.js";
+  import { resolveTheme, type ThemeConfig } from "./theme.js";
+  import type { Cache, CustomComponent, Label, LabelContent, OverlayProxy } from "./types.js";
+  import { findClusters } from "./worker/index.js";
 
   interface SelectionBase {
     x: number;
@@ -146,13 +137,11 @@
     width = 800,
     height = 800,
     pixelRatio = 2,
-    colorScheme = "light",
     theme = null,
-    mode = "density",
-    minimumDensity = 1 / 16,
+    config = null,
     totalCount = null,
     maxDensity = null,
-    automaticLabels = false,
+    labels = null,
     queryClusterLabels = null,
     tooltip = null,
     selection = null,
@@ -166,10 +155,12 @@
     onTooltip = null,
     onSelection = null,
     onRangeSelection = null,
+    cache = null,
   }: Props<Selection> = $props();
 
   let showClusterLabels = true;
 
+  let colorScheme = $derived(config?.colorScheme ?? "light");
   let resolvedTheme = $derived(resolveTheme(theme, colorScheme));
   let resolvedCategoryColors = $derived(categoryColors ?? defaultCategoryColors(categoryCount));
 
@@ -177,6 +168,8 @@
   let resolvedViewport = $derived(new Viewport(resolvedViewportState, width, height));
   let pointLocation = $derived(resolvedViewport.pixelLocationFunction());
   let coordinateAtPoint = $derived(resolvedViewport.coordinateAtPixelFunction());
+
+  let preventHover = $state(false);
 
   function compareSelection(a: Selection, b: Selection) {
     return a.x == b.x && a.y == b.y && a.category == b.category && a.text == b.text;
@@ -216,7 +209,7 @@
     onRangeSelection?.(newValue);
   }
 
-  let clusterLabels: Label[] = $state([]);
+  let clusterLabels: LabelWithPlacement[] = $state([]);
   let statusMessage: string | null = $state(null);
 
   let selectionMode = $state<"marquee" | "lasso" | "none">("none");
@@ -228,6 +221,13 @@
   let renderer: EmbeddingRenderer | null = $state(null);
   let webGPUPrompt: string | null = $state(null);
 
+  let minimumDensity = $derived(config?.minimumDensity ?? 1 / 16);
+  let userPointSize = $derived(config?.pointSize ?? null);
+  let mode = $derived(config?.mode ?? "points");
+  let autoLabelEnabled = $derived(config?.autoLabelEnabled);
+  let downsampleMaxPoints = $derived(config?.downsampleMaxPoints ?? 4000000);
+  let downsampleDensityWeight = $derived(config?.downsampleDensityWeight ?? 5);
+
   let viewingParams = $derived(
     viewingParameters(
       maxDensity ?? (totalCount ?? data.x.length) / 4,
@@ -236,8 +236,10 @@
       pixelWidth,
       pixelHeight,
       pixelRatio,
+      userPointSize,
     ),
   );
+
   let pointSize = $derived(viewingParams.pointSize);
 
   let needsUpdateLabels = true;
@@ -256,13 +258,15 @@
       category: data.category,
       categoryCount,
       categoryColors: resolvedCategoryColors,
+      downsampleMaxPoints,
+      downsampleDensityWeight,
       ...viewingParams,
     });
 
     if (needsRender) {
       setNeedsRender();
       if (
-        automaticLabels !== false &&
+        (autoLabelEnabled !== false || labels != null) &&
         needsUpdateLabels &&
         renderer != null &&
         data.x != null &&
@@ -295,10 +299,16 @@
   }
 
   function setupWebGLRenderer(canvas: HTMLCanvasElement) {
+    webGPUPrompt = "WebGPU is unavailable. Falling back to WebGL.";
+
     let context: WebGL2RenderingContext | null;
 
     function createRenderer() {
-      context = canvas.getContext("webgl2", { antialias: false })!;
+      context = canvas.getContext("webgl2", { antialias: false });
+      if (context == null) {
+        console.error("Could not get WebGL 2 context");
+        return;
+      }
       context.getExtension("EXT_color_buffer_float");
       context.getExtension("EXT_float_blend");
       context.getExtension("OES_texture_float_linear");
@@ -319,38 +329,37 @@
   }
 
   function setupWebGPURenderer(canvas: HTMLCanvasElement) {
+    let canFallbackToWebGL = true;
+
     async function createRenderer() {
+      let device = await requestWebGPUDevice();
+      if (device == null) {
+        console.error("Could not get WebGPU device");
+        if (canFallbackToWebGL) {
+          setupWebGLRenderer(canvas);
+        }
+        return;
+      }
+
       let context = canvas.getContext("webgpu");
       if (context == null) {
         console.error("Could not get WebGPU canvas context");
+        if (canFallbackToWebGL) {
+          setupWebGLRenderer(canvas);
+        }
         return;
       }
 
-      let adapter = await navigator.gpu.requestAdapter();
-      if (!adapter) {
-        console.error("Could not request WebGPU adapter");
-        return;
-      }
+      // Once we get the context, we can't fallback to setupWebGLRenderer.
+      canFallbackToWebGL = false;
 
-      let maxBufferSize = 512 * 1048576;
-      let maxStorageBufferBindingSize = 512 * 1048576;
-      maxBufferSize = Math.min(maxBufferSize, adapter.limits.maxBufferSize);
-      maxStorageBufferBindingSize = Math.min(maxStorageBufferBindingSize, adapter.limits.maxStorageBufferBindingSize);
-      let descriptor: GPUDeviceDescriptor = {
-        requiredLimits: {
-          maxBufferSize: maxBufferSize,
-          maxStorageBufferBindingSize: maxStorageBufferBindingSize,
-        },
-        requiredFeatures: ["shader-f16"],
-      };
-      let device = await adapter.requestDevice(descriptor);
-
-      device.lost.then((info) => {
+      device.lost.then(async (info) => {
         console.info(`WebGPU device was lost: ${info.message}`);
         if (info.reason != "destroyed") {
           renderer?.destroy();
           renderer = null;
-          createRenderer();
+          context.unconfigure();
+          await createRenderer();
         }
       });
 
@@ -380,12 +389,16 @@
     if (canvas == null) {
       return;
     }
-    if (isWebGPUAvailable()) {
-      setupWebGPURenderer(canvas);
-    } else {
-      setupWebGLRenderer(canvas);
-      webGPUPrompt = "WebGPU is unavailable. If you are using Safari, please enable the WebGPU feature flag.";
-    }
+    // Setup WebGPU renderer (with fallback to WebGL)
+    setupWebGPURenderer(canvas);
+
+    // Override toDataURL. This is because we must submit the render commands before
+    // calling toDataURL, to ensure the current image is populated with contents.
+    let _toDataURL = canvas.toDataURL;
+    canvas.toDataURL = (...args) => {
+      render();
+      return _toDataURL.apply(canvas, args);
+    };
   });
 
   onDestroy(() => {
@@ -393,10 +406,24 @@
     renderer = null;
   });
 
+  function localCoordinates(e: { clientX: number; clientY: number }): Point {
+    let rect = canvas?.getBoundingClientRect() ?? { left: 0, top: 0 };
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }
+
+  function onWheel(e: WheelEvent) {
+    e.preventDefault();
+    let { x, y } = localCoordinates(e);
+    let scaler = Math.exp(-e.deltaY / 200);
+    onZoom(scaler, { x, y });
+  }
+
   function onZoom(scaler: number, position: Point) {
     let { x, y, scale } = resolvedViewportState;
     setTooltip(null);
-    let newScale = Math.min(1e2, Math.max(1e-2, scale * scaler));
+    let maxScale = (defaultViewportState?.scale ?? 1) * 1e2;
+    let minScale = (defaultViewportState?.scale ?? 1) * 1e-2;
+    let newScale = Math.min(maxScale, Math.max(minScale, scale * scaler));
     let rect = canvas!.getBoundingClientRect();
     let sz = Math.max(rect.width, rect.height);
     let px = ((position.x - rect.width / 2) / sz) * 2;
@@ -410,28 +437,31 @@
     });
   }
 
-  function onDrag(p1: Point, modifiers: { shift: boolean; meta: boolean }) {
+  function onDrag(e1: CursorValue) {
     setTooltip(null);
 
     let mode: "marquee" | "lasso" | "pan" = "pan";
     if (selectionMode != "none") {
-      if (!modifiers.shift) {
+      if (!e1.modifiers.shift) {
         mode = selectionMode;
       }
     } else {
-      if (modifiers.shift) {
-        mode = modifiers.meta ? "lasso" : "marquee";
+      if (e1.modifiers.shift) {
+        mode = e1.modifiers.meta ? "lasso" : "marquee";
       }
     }
+
+    let p1 = localCoordinates(e1);
 
     switch (mode) {
       case "marquee": {
         return {
-          move: (p2: Point) => {
+          move: (e2: CursorValue) => {
             setTooltip(null);
             if (renderer == null) {
               return;
             }
+            let p2 = localCoordinates(e2);
             let l1 = coordinateAtPoint(p1.x, p1.y);
             let l2 = coordinateAtPoint(p2.x, p2.y);
             setRangeSelection({
@@ -446,11 +476,12 @@
       case "lasso": {
         let points = [coordinateAtPoint(p1.x, p1.y)];
         return {
-          move: (p2: Point) => {
+          move: (e2: CursorValue) => {
             setTooltip(null);
             if (renderer == null) {
               return;
             }
+            let p2 = localCoordinates(e2);
             points = [...points, coordinateAtPoint(p2.x, p2.y)];
             if (points.length >= 3) {
               setRangeSelection(simplifyPolygon(points, 24));
@@ -466,10 +497,10 @@
         let x0 = resolvedViewportState.x;
         let y0 = resolvedViewportState.y;
         return {
-          move: (p2: Point) => {
+          move: (e2: CursorValue) => {
             setViewportState({
-              x: x0 + (p2.x - p1.x) * sx,
-              y: y0 + (p2.y - p1.y) * sy,
+              x: x0 + (e2.clientX - e1.clientX) * sx,
+              y: y0 + (e2.clientY - e1.clientY) * sy,
               scale: resolvedViewportState.scale,
             });
           },
@@ -478,16 +509,16 @@
     }
   }
 
-  async function onClick(position: Point | null, modifiers: MouseModifiers) {
+  async function onClick(pointer: CursorValue) {
     if (rangeSelection != null) {
       setRangeSelection(null);
     } else {
-      const newSelection = await selectionFromPoint(position);
+      const newSelection = await selectionFromPoint(localCoordinates(pointer));
       if (newSelection == null) {
         setSelection([]);
         setTooltip(null);
       } else {
-        if (modifiers.shift || modifiers.ctrl || modifiers.meta) {
+        if (pointer.modifiers.shift || pointer.modifiers.ctrl || pointer.modifiers.meta) {
           // Toggle the point from the selection
           let index = selection?.findIndex((item) => {
             return item.x == newSelection.x && item.y == newSelection.y && item.category == newSelection.category;
@@ -507,16 +538,36 @@
     }
   }
 
-  async function onHover(position: Point | null) {
-    if (selection != null && selection.length == 1) {
-      let cSelection = pointLocation(selection[0].x, selection[0].y);
-      if (position != null && pointDistance(position, cSelection) < 10) {
-        setTooltip(selection[0]);
+  let onHoverThrottle = throttleTooltip(
+    async (pointer: CursorValue | null) => {
+      let position = pointer ? localCoordinates(pointer) : null;
+      if (selection != null && selection.length == 1) {
+        let cSelection = pointLocation(selection[0].x, selection[0].y);
+        if (position != null && pointDistance(position, cSelection) < 10) {
+          setTooltip(selection[0]);
+        }
+      } else {
+        setTooltip(await selectionFromPoint(position));
+      }
+    },
+    () => tooltip != null,
+  );
+
+  function onHover(e: CursorValue | null) {
+    if (e != null) {
+      if (!preventHover) {
+        onHoverThrottle(e);
       }
     } else {
-      setTooltip(await selectionFromPoint(position));
+      onHoverThrottle(null);
     }
   }
+
+  $effect.pre(() => {
+    if (preventHover) {
+      onHoverThrottle(null);
+    }
+  });
 
   async function selectionFromPoint(position: Point | null) {
     if (renderer == null || position == null || querySelection == null) {
@@ -527,33 +578,19 @@
     return await querySelection(x, y, r);
   }
 
-  function hasTooltip() {
-    return tooltip != null;
-  }
-
-  let mouseHandlers = $derived(
-    canvas
-      ? mouseEventHandlers(canvas, {
-          zoom: onZoom,
-          drag: onDrag,
-          hover: throttleTooltip(onHover, hasTooltip),
-          click: onClick,
-        })
-      : null,
-  );
-
   async function generateClusters(
     renderer: EmbeddingRenderer,
     bandwidth: number,
     viewport: ViewportState,
+    densityThreshold: number = 0.005,
   ): Promise<Cluster[]> {
     let map = await renderer.densityMap(1000, 1000, bandwidth, viewport);
-    let cs = await findClusters(map.data, map.width, map.height, { union_threshold: bandwidth });
-    let collectedClusters = [];
+    let cs = await findClusters(map.data, map.width, map.height);
+    let collectedClusters: Cluster[] = [];
     for (let idx = 0; idx < cs.length; idx++) {
       let c = cs[idx];
-      let coord = map.coordinateAtPixel(c.mean_x, c.mean_y);
-      let rects: Rectangle[] = c.boundary_rect_approximation!.map(([x1, y1, x2, y2]) => {
+      let coord = map.coordinateAtPixel(c.meanX, c.meanY);
+      let rects: Rectangle[] = c.boundaryRectApproximation!.map(([x1, y1, x2, y2]) => {
         let p1 = map.coordinateAtPixel(x1, y1);
         let p2 = map.coordinateAtPixel(x2, y2);
         return {
@@ -566,111 +603,86 @@
       collectedClusters.push({
         x: coord.x,
         y: coord.y,
-        sum_density: c.sum_density,
+        sumDensity: c.sumDensity,
         rects: rects,
         bandwidth: bandwidth,
       });
     }
-    let maxDensity = collectedClusters.reduce((a, b) => Math.max(a, b.sum_density), 0);
-    let threshold = maxDensity * 0.005;
-    return collectedClusters.filter((x) => x.sum_density > threshold);
+    let maxDensity = collectedClusters.reduce((a, b) => Math.max(a, b.sumDensity), 0);
+    return collectedClusters.filter((x) => x.sumDensity / maxDensity > densityThreshold);
   }
 
-  async function generateLabels(viewport: ViewportState): Promise<InitialLabel[]> {
-    if (renderer == null) {
+  async function generateLabels(viewport: ViewportState): Promise<Label[]> {
+    if (renderer == null || queryClusterLabels == null) {
       return [];
     }
 
-    let cacheKey = await cacheKeyForObject({ generateLabels: viewport });
+    let cacheKey = await cacheKeyForObject({
+      autoLabel: {
+        version: 3,
+        viewport,
+        stopWords: config?.autoLabelStopWords,
+        densityThreshold: config?.autoLabelDensityThreshold,
+      },
+    });
 
-    if (typeof automaticLabels == "object" && automaticLabels.cache) {
-      let cached = await automaticLabels.cache.get(cacheKey);
+    if (cache != null) {
+      let cached = await cache.get(cacheKey);
       if (cached != null) {
         return cached;
       }
     }
 
-    statusMessage = "Generating clusters...";
-
-    let newClusters = await generateClusters(renderer, 10, viewport);
+    let newClusters = await generateClusters(renderer, 10, viewport, config?.autoLabelDensityThreshold ?? 0.005);
     newClusters = newClusters.concat(await generateClusters(renderer, 5, viewport));
 
-    statusMessage = "Generating labels (initializing)...";
-    if (queryClusterLabels) {
-      for (let i = 0; i < newClusters.length; i++) {
-        let label = await queryClusterLabels(newClusters[i].rects);
-        newClusters[i].label = label;
-        statusMessage = `Generating labels (${(((i + 1) / newClusters.length) * 100).toFixed(0)}%)...`;
+    let labels = await queryClusterLabels(newClusters.map((x) => x.rects));
+    for (let i = 0; i < newClusters.length; i++) {
+      let label = labels[i];
+      newClusters[i].content = label;
+      if (typeof label == "object" && label != null && "x" in label && "y" in label) {
+        if (label.x != null && label.y != null) {
+          newClusters[i].x = label.x;
+          newClusters[i].y = label.y;
+        }
       }
     }
 
-    let result: InitialLabel[] = newClusters
-      .filter((x) => x.label != null)
+    let result: Label[] = newClusters
+      .filter((x) => x.content != null && (typeof x.content !== "string" || x.content.length > 0))
       .map((x) => ({
-        text: x.label!,
         x: x.x,
         y: x.y,
-        priority: x.sum_density,
+        content: x.content!,
+        priority: x.sumDensity,
         level: x.bandwidth == 10 ? 0 : 1,
       }));
 
-    if (typeof automaticLabels == "object" && automaticLabels.cache) {
-      await automaticLabels.cache.set(cacheKey, result);
+    if (cache != null) {
+      await cache.set(cacheKey, result);
     }
 
     return result;
   }
 
-  export async function updateLabels(viewport: ViewportState) {
+  async function updateLabels(viewport: ViewportState) {
+    let vp = new Viewport(viewport, 1000, 1000);
     if (renderer == null) {
       return;
     }
-    let vp = new Viewport(viewport, width, height);
-    let newClusters = await generateLabels(viewport);
-
-    let currentScale = viewport.scale;
-    let maxScale = viewport.scale / 2;
-    let scaleThreshold = maxScale * 4;
-    let newClusterLabels: Label[] = newClusters.map((cluster) => {
-      let p = vp.pixelLocation(cluster.x, cluster.y);
-      let fontSize = cluster.level == 0 ? 14 : 12;
-      let size = measureText({
-        text: cluster.text,
-        fontSize: fontSize,
-        fontFamily: resolvedTheme.fontFamily,
-      });
-      size.width += 4;
-      size.height += 4;
-      let threshold = currentScale / scaleThreshold;
-      return {
-        text: cluster.text,
-        fontSize: fontSize,
-        bounds: {
-          xMin: p.x - size.width / 2,
-          xMax: p.x + size.width / 2,
-          yMin: p.y - size.height / 2,
-          yMax: p.y + size.height / 2,
-        },
-        locationAtZero: p,
-        priority: cluster.priority,
-        minScale: cluster.level == 0 ? threshold / 1.2 : null,
-        maxScale: cluster.level == 0 ? null : threshold,
-        coordinate: { x: cluster.x, y: cluster.y },
-        placement: null,
-      };
-    });
-
-    let placements = await dynamicLabelPlacement(newClusterLabels, { globalMaxScale: currentScale / maxScale });
-    for (let i = 0; i < placements.length; i++) {
-      let placement = placements[i];
-      if (placement != null) {
-        let maxScale = currentScale / placement.minScale;
-        let minScale = currentScale / placement.maxScale;
-        newClusterLabels[i].placement = { minScale, maxScale };
+    if (labels != null) {
+      clusterLabels = await layoutLabels(vp.scale(), labels, resolvedTheme.fontFamily);
+    } else {
+      statusMessage = "Generating labels...";
+      try {
+        let result = await generateLabels(viewport);
+        clusterLabels = await layoutLabels(vp.scale(), result, resolvedTheme.fontFamily);
+      } catch (e) {
+        console.error("Error while generating labels", e);
+      } finally {
+        statusMessage = null;
       }
     }
-    clusterLabels = newClusterLabels;
-    statusMessage = null;
   }
 
   class DefaultTooltipRenderer {
@@ -721,10 +733,12 @@
     style:left="0"
     style:top="0"
     role="none"
-    onwheel={mouseHandlers?.wheel}
-    onmousedown={mouseHandlers?.mousedown}
-    onmousemove={mouseHandlers?.mousemove}
-    onmouseleave={mouseHandlers?.mouseleave}
+    onwheel={onWheel}
+    use:interactionHandler={{
+      click: onClick,
+      drag: onDrag,
+      hover: onHover,
+    }}
   >
     <!-- Tooltip point -->
     {#if tooltip != null && renderer != null}
@@ -763,37 +777,49 @@
     {#if showClusterLabels}
       <g>
         {#each clusterLabels as label}
-          {@const rows = label.text.split("\n")}
           {@const location = pointLocation(label.coordinate.x, label.coordinate.y)}
+          {@const scale = resolvedViewport.scale()}
           {@const isVisible =
-            label.placement != null &&
-            label.placement.minScale <= resolvedViewportState.scale &&
-            resolvedViewportState.scale <= label.placement.maxScale}
+            label.placement != null && label.placement.minScale <= scale && scale <= label.placement.maxScale}
           <g transform="translate({location.x},{location.y})">
             {#if isVisible}
-              <g>
-                {#each rows as row, index}
-                  <text
-                    style:paint-order="stroke"
-                    style:stroke-width="4"
-                    style:stroke-linejoin="round"
-                    style:stroke-linecap="round"
-                    style:text-anchor="middle"
-                    style:fill={resolvedTheme.clusterLabelColor}
-                    style:stroke={resolvedTheme.clusterLabelOutlineColor}
-                    style:opacity={resolvedTheme.clusterLabelOpacity}
-                    style:user-select="none"
-                    style:-webkit-user-select="none"
-                    style:font-family={resolvedTheme.fontFamily}
-                    x={0}
-                    y={(index - (rows.length - 1) / 2) * label.fontSize}
-                    font-size={label.fontSize}
-                    dominant-baseline="middle"
-                  >
-                    {row}
-                  </text>
-                {/each}
-              </g>
+              {#if typeof label.content !== "string"}
+                <image
+                  href={label.content.image}
+                  x={-label.content.width / 2}
+                  y={-label.content.height / 2}
+                  width={label.content.width}
+                  height={label.content.height}
+                  style:user-select="none"
+                  style:-webkit-user-select="none"
+                  style:opacity={resolvedTheme.clusterLabelOpacity}
+                />
+              {:else}
+                {@const rows = label.content.split("\n")}
+                <g>
+                  {#each rows as row, index}
+                    <text
+                      style:paint-order="stroke"
+                      style:stroke-width="4"
+                      style:stroke-linejoin="round"
+                      style:stroke-linecap="round"
+                      style:text-anchor="middle"
+                      style:fill={resolvedTheme.clusterLabelColor}
+                      style:stroke={resolvedTheme.clusterLabelOutlineColor}
+                      style:opacity={resolvedTheme.clusterLabelOpacity}
+                      style:user-select="none"
+                      style:-webkit-user-select="none"
+                      style:font-family={resolvedTheme.fontFamily}
+                      x={0}
+                      y={(index - (rows.length - 1) / 2) * label.fontSize}
+                      font-size={label.fontSize}
+                      dominant-baseline="middle"
+                    >
+                      {row}
+                    </text>
+                  {/each}
+                </g>
+              {/if}
             {/if}
           </g>
         {/each}
@@ -809,7 +835,9 @@
           onChange={setRangeSelection}
           pointLocation={pointLocation}
           coordinateAtPoint={coordinateAtPoint}
-          preventHover={mouseHandlers?.preventHover ?? (() => {})}
+          preventHover={(value) => {
+            preventHover = value;
+          }}
         />
       {/if}
     {/if}
